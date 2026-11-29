@@ -1986,3 +1986,214 @@ def generate_flashcard_html_task(
         raise
     finally:
         db.close()
+
+
+
+@celery.task(name="generate.narration_exercises_plan")
+def generate_narration_exercises_plan_task(
+    task_id: str, request_dict: dict, auth_uid: str
+):
+    """
+    Génère le PLAN des séries d'exercices d'un support narré (kind
+    "narration_exercises", un bloc = une série avec son déclencheur).
+
+    Résultat {"success", "plan_json", "debug_info"} — récupérable via
+    GET /course_material/plan_result/{task_id} ; itération via
+    POST /course_material/modify_plan_CELERY.
+    """
+    from app.chains.narration_exercise_generator import generate_exercise_plan
+    from app.models.dto.exercises.narration_exercises_dtos import NarrationExercisesRequestDto
+
+    redis = Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+    print(f"📥 Starting narration exercises plan for task {task_id}")
+    db = SessionLocal()
+
+    try:
+        request = NarrationExercisesRequestDto(**request_dict)
+        llm_config = request.llm_config or LLMConfigDto()
+        llm = create_universal_llm(llm_config.get_assessment_plan_model())
+
+        plan, warnings, debug_info = asyncio.run(generate_exercise_plan(request, llm))
+        num_series = sum(len(s.get("blocks", [])) for s in plan.get("sections", []))
+        if warnings:
+            print(f"⚠️ Plan d'exercices élagué : {warnings}")
+        print(f"📥 Narration exercises plan completed for task {task_id} ({num_series} série(s))")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_plan_generated",
+            title="Plan d'exercices prêt",
+            body=f"{num_series} série(s) prévue(s), à relire avant la génération",
+            extra_data={"num_series": num_series},
+        )
+        return {"success": True, "plan_json": plan, "debug_info": debug_info}
+
+    except Exception as e:
+        print(f"❌ Error generating narration exercises plan for task {task_id}: {str(e)}")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_error",
+            title="Erreur de génération",
+            body="Une erreur s'est produite lors de la génération du plan d'exercices",
+            extra_data={"error": str(e)},
+        )
+        raise
+    finally:
+        db.close()
+
+
+@celery.task(name="generate.narration_exercises_from_plan")
+def generate_narration_exercises_from_plan_task(
+    task_id: str, request_dict: dict, auth_uid: str
+):
+    """
+    Génère la série de chaque bloc ciblé du plan d'exercices (un appel LLM par
+    bloc, en parallèle).
+
+    Résultat {"success", "series", "warnings", "failed_blocks", "debug_info"}
+    — récupérable via GET /exercises/result/{task_id}.
+    """
+    from app.chains.narration_exercise_generator import generate_series_from_plan
+    from app.models.dto.exercises.narration_exercises_dtos import NarrationExercisesFromPlanRequestDto
+
+    redis = Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+    print(f"📥 Starting narration exercises from plan for task {task_id}")
+    db = SessionLocal()
+
+    try:
+        request = NarrationExercisesFromPlanRequestDto(**request_dict)
+        llm_config = request.llm_config or LLMConfigDto()
+        llm = create_universal_llm(llm_config.get_quiz_model())
+
+        generated = asyncio.run(generate_series_from_plan(request, llm))
+        num_series = len(generated["series"])
+        num_exercises = sum(len(s.get("exercises", [])) for s in generated["series"])
+        if generated["warnings"]:
+            print(f"⚠️ Exercices retirés après validation : {generated['warnings']}")
+        print(f"📥 Narration exercises completed for task {task_id} ({num_series} série(s), {num_exercises} exercice(s))")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_generated",
+            title="Exercices prêts",
+            body=f"{num_series} série(s), {num_exercises} exercice(s) générés depuis le plan",
+            extra_data={"num_series": num_series, "num_exercises": num_exercises},
+        )
+        return {"success": True, **generated}
+
+    except Exception as e:
+        print(f"❌ Error generating narration exercises for task {task_id}: {str(e)}")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_error",
+            title="Erreur de génération",
+            body="Une erreur s'est produite lors de la génération des exercices",
+            extra_data={"error": str(e)},
+        )
+        raise
+    finally:
+        db.close()
+
+
+@celery.task(name="generate.narration_exercise_series_plan")
+def generate_narration_exercise_series_plan_task(
+    task_id: str, request_dict: dict, auth_uid: str
+):
+    """
+    Génère le PLAN DÉTAILLÉ d'une série d'exercices (kind
+    "narration_exercise_series", un bloc = un exercice) depuis son bloc du
+    plan général.
+
+    Résultat {"success", "plan_json", "debug_info"} — récupérable via
+    GET /course_material/plan_result/{task_id}.
+    """
+    from app.chains.narration_exercise_generator import generate_series_plan
+    from app.models.dto.exercises.narration_exercises_dtos import NarrationExerciseSeriesPlanRequestDto
+
+    redis = Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+    print(f"📥 Starting narration exercise series plan for task {task_id}")
+    db = SessionLocal()
+
+    try:
+        request = NarrationExerciseSeriesPlanRequestDto(**request_dict)
+        llm_config = request.llm_config or LLMConfigDto()
+        llm = create_universal_llm(llm_config.get_entity_plan_model())
+
+        plan, warnings, debug_info = asyncio.run(generate_series_plan(request, llm))
+        num_exercises = sum(len(s.get("blocks", [])) for s in plan.get("sections", []))
+        if warnings:
+            print(f"⚠️ Plan détaillé élagué : {warnings}")
+        print(f"📥 Narration exercise series plan completed for task {task_id} ({num_exercises} exercice(s))")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_series_plan_generated",
+            title="Plan détaillé prêt",
+            body=f"{num_exercises} exercice(s) prévu(s) pour la série, à relire",
+            extra_data={
+                "num_exercises": num_exercises,
+                "source_block_id": plan.get("source_block_id", ""),
+            },
+        )
+        return {"success": True, "plan_json": plan, "debug_info": debug_info}
+
+    except Exception as e:
+        print(f"❌ Error generating narration exercise series plan for task {task_id}: {str(e)}")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_error",
+            title="Erreur de génération",
+            body="Une erreur s'est produite lors de la génération du plan détaillé",
+            extra_data={"error": str(e)},
+        )
+        raise
+    finally:
+        db.close()
+
+
+@celery.task(name="generate.narration_exercise_items")
+def generate_narration_exercise_items_task(
+    task_id: str, request_dict: dict, auth_uid: str
+):
+    """
+    Rédige les exercices des blocs ciblés du plan détaillé d'une série (un
+    appel LLM par exercice, en parallèle).
+
+    Résultat {"success", "exercises", "warnings", "failed_blocks",
+    "debug_info"} — récupérable via GET /exercises/items_result/{task_id}.
+    """
+    from app.chains.narration_exercise_generator import generate_items_from_series_plan
+    from app.models.dto.exercises.narration_exercises_dtos import NarrationExerciseItemsRequestDto
+
+    redis = Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+    print(f"📥 Starting narration exercise items for task {task_id}")
+    db = SessionLocal()
+
+    try:
+        request = NarrationExerciseItemsRequestDto(**request_dict)
+        llm_config = request.llm_config or LLMConfigDto()
+        llm = create_universal_llm(llm_config.get_quiz_model())
+
+        generated = asyncio.run(generate_items_from_series_plan(request, llm))
+        num_exercises = len(generated["exercises"])
+        if generated["warnings"]:
+            print(f"⚠️ Exercices retirés après validation : {generated['warnings']}")
+        print(f"📥 Narration exercise items completed for task {task_id} ({num_exercises} exercice(s))")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_items_generated",
+            title="Exercices prêts",
+            body=f"{num_exercises} exercice(s) générés depuis le plan détaillé",
+            extra_data={"num_exercises": num_exercises},
+        )
+        return {"success": True, **generated}
+
+    except Exception as e:
+        print(f"❌ Error generating narration exercise items for task {task_id}: {str(e)}")
+        _notify_assessment(
+            db, redis, auth_uid, task_id,
+            event="narration_exercises_error",
+            title="Erreur de génération",
+            body="Une erreur s'est produite lors de la génération des exercices",
+            extra_data={"error": str(e)},
+        )
+        raise
+    finally:
+        db.close()

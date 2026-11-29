@@ -209,6 +209,38 @@ RÈGLES ABSOLUES :
 - 🚫 INTERDICTION ABSOLUE : NE crée PAS d'exercices, questions, QCM, quiz ou évaluations.
 """
 
+_NO_EXERCISES_RULE = "- 🚫 INTERDICTION ABSOLUE : NE crée PAS d'exercices, questions, QCM, quiz ou évaluations.\n"
+assert _NO_EXERCISES_RULE in _MODIFY_SYSTEM_PROMPT
+
+# Plan des séries d'exercices d'un support narré (narration_exercise_generator) :
+# créer et modifier des exercices y est justement le but.
+_EXERCISE_PLAN_RULES = """- Ce plan est un plan de SÉRIES D'EXERCICES : chaque bloc = UNE série. "pedagogical_format" = intitulé court de la série ; "content" = notion travaillée puis une ligne numérotée par exercice, commençant par son type (quiz_single, quiz_multiple, template <clé>, pronunciation).
+- Le bloc porte son déclencheur : "at_seconds" (timecode de l'audio, en fin de phrase, APRÈS la notion travaillée) et/ou "anchor" (id HTML sans #). Ne les modifie que si l'instruction porte sur le placement de la série ; un bloc inséré doit en avoir au moins un.
+- Tu peux ajouter, retirer ou réécrire des exercices dans "content" ; n'invente aucun nom de template, de fichier ni d'ancre absent du plan ou de l'instruction.
+"""
+_EXERCISE_PLAN_KIND = "narration_exercises"
+
+# Plan détaillé d'UNE série : un bloc = un exercice.
+_EXERCISE_SERIES_PLAN_RULES = """- Ce plan est le PLAN DÉTAILLÉ D'UNE SÉRIE D'EXERCICES : chaque bloc = UN exercice, dans l'ordre de la série. "exercise_type" = quiz_single, quiz_multiple, template ou pronunciation ; "template" = clé du template (pour un template) ; "content" = le fond (énoncé, bonne(s) réponse(s), distracteurs, explication, ou données du template) ; "generation_instructions" = le rendu ; "course_files" = fichiers du cours utilisés.
+- Tu peux ajouter, retirer ou réécrire des exercices ; un bloc inséré a au moins "exercise_type" et "content". N'invente aucun nom de template ni de fichier absent du plan ou de l'instruction.
+- Le déclencheur de la série (at_seconds, anchor à la racine du plan) vient du plan général : ne le modifie pas.
+"""
+_EXERCISE_SERIES_PLAN_KIND = "narration_exercise_series"
+
+
+def _modify_system_prompt(plan: Dict[str, Any]) -> str:
+    rules = {
+        _EXERCISE_PLAN_KIND: _EXERCISE_PLAN_RULES,
+        _EXERCISE_SERIES_PLAN_KIND: _EXERCISE_SERIES_PLAN_RULES,
+    }.get(plan.get("kind"))
+    if rules is not None:
+        return _MODIFY_SYSTEM_PROMPT.replace(
+            _NO_EXERCISES_RULE,
+            rules.replace("{", "{{").replace("}", "}}"),
+        )
+    return _MODIFY_SYSTEM_PROMPT
+
+
 _MODIFY_USER_PROMPT = """Voici le plan de cours actuel :
 
 {plan_json}
@@ -350,7 +382,7 @@ async def modify_course_plan(
         source_block = "\n" + "\n\n".join(source_parts) + "\n"
 
     prompt = ChatPromptTemplate.from_messages(
-        [("system", _MODIFY_SYSTEM_PROMPT), ("human", _MODIFY_USER_PROMPT)]
+        [("system", _modify_system_prompt(plan)), ("human", _MODIFY_USER_PROMPT)]
     )
 
     inputs = {
